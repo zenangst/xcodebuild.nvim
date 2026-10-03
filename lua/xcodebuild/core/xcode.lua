@@ -74,23 +74,6 @@ local M = {}
 local CANCELLED_CODE = 143
 local DEBUG = false
 
----Returns the simulator management app bundled with the selected Xcode.
----@return string|nil
-local function get_simulator_app()
-  local developer_dir = util.shell("xcode-select -p")[1]
-  if not developer_dir then
-    return nil
-  end
-
-  local applications_dir = vim.fn.fnamemodify(developer_dir, ":h") .. "/Applications"
-  for _, app in ipairs({ "DeviceHub.app", "Simulator.app" }) do
-    local path = applications_dir .. "/" .. app
-    if vim.fn.isdirectory(path) == 1 then
-      return path
-    end
-  end
-end
-
 ---@diagnostic disable: unused-local
 ---Prints the message if the DEBUG flag is set to true.
 ---@param name string
@@ -290,8 +273,9 @@ function M.get_destinations(projectFile, scheme, workingDirectory, callback)
           if destination.platform and destination.id and destination.name then
             table.insert(result, destination)
           end
-        elseif string.find(trimmedLine, "Available destinations")
-          or string.find(trimmedLine, "Destinations compatible")
+        elseif
+          string.find(trimmedLine, "Available destinations", 1, true)
+          or string.find(trimmedLine, "Destinations compatible with", 1, true)
         then
           foundDestinations = true
         end
@@ -724,6 +708,26 @@ function M.launch_app_on_device(destination, bundleId, callback)
   })
 end
 
+---Opens the simulator UI bundled with the selected Xcode.
+---@param destination string
+local function open_simulator_app(destination)
+  local output = util.shell("xcode-select -p")
+  if not util.is_not_empty(output) or util.trim(output[1]) == "" then
+    return
+  end
+
+  local developerDirectory = util.trim(output[1])
+  local appPath = vim.fn.fnamemodify(developerDirectory, ":h") .. "/Applications/DeviceHub.app"
+  local command = { "open", "-a", appPath }
+  if util.dir_exists(appPath) then
+    table.insert(command, "devices://device/open?id=" .. destination)
+  else
+    command[3] = developerDirectory .. "/Applications/Simulator.app"
+  end
+
+  util.shell(command)
+end
+
 ---Launches the application on simulator.
 ---It also streams logs to file and DAP console.
 ---@param destination string
@@ -773,10 +777,7 @@ function M.launch_app_on_simulator(destination, bundleId, waitForDebugger, callb
   util.call(callback)
 
   if require("xcodebuild.core.config").options.commands.focus_simulator_on_app_launch then
-    local simulator_app = get_simulator_app()
-    if simulator_app then
-      vim.fn.jobstart({ "open", simulator_app }, { detach = true })
-    end
+    open_simulator_app(destination)
   end
 
   return vim.fn.jobstart(command, {
@@ -824,13 +825,7 @@ function M.boot_simulator(destination, callback)
     stdout_buffered = true,
     on_exit = function(_, code, _)
       if code == 0 then
-        local simulator_app = get_simulator_app()
-        if simulator_app then
-          vim.fn.jobstart({ "open", simulator_app }, {
-            detach = true,
-            on_exit = function() end,
-          })
-        end
+        open_simulator_app(destination)
 
         util.call(callback, true)
       else
@@ -893,11 +888,17 @@ end
 ---@return number|nil # pid
 function M.get_app_pid(productName, platform)
   if platform == constants.Platform.MACOS then
-    local pid = util.shell(
-      "ps aux | grep '" .. productName .. ".app/Contents/MacOS' | grep -v grep | awk '{ print$2 }'"
-    )
+    local processes = util.shell({ "ps", "-axww", "-o", "pid=,comm=" })
+    for _, process in ipairs(processes) do
+      local pid, executable = process:match("^%s*(%d+)%s+(.+)$")
+      local appName = executable
+        and executable:match("^/.-/Build/Products/[^/]+/([^/]+)%.app/Contents/MacOS/[^/]+$")
+      if appName == productName then
+        return tonumber(pid)
+      end
+    end
 
-    return tonumber(pid and pid[1] or nil)
+    return nil
   end
 
   local pid = util.shell(
