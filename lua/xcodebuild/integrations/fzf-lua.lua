@@ -137,12 +137,20 @@ function M.start_progress()
     return
   end
 
+  if vim.api.nvim_win_get_config(0).relative == "" then
+    return
+  end
+
   vim.api.nvim_win_set_config(0, { title = pickerRequest.title .. " (Loading...)" })
 end
 
 ---Stops the progress animation.
 function M.stop_progress()
   if not pickerRequest.title then
+    return
+  end
+
+  if vim.api.nvim_win_get_config(0).relative == "" then
     return
   end
 
